@@ -5,16 +5,18 @@
 ; This console has 128 bytes of RAM and the stack mirrors into the top of
 ; them. What that buys, once accepted, is a design where the CARTRIDGE holds
 ; the state: the server's 429-byte reply sits in the cartridge's 512-byte
-; window and is read from there IN PLACE, each seat's two hole cards and the
-; five-card community board are composed in the cartridge by FB_CARD, and the
-; player name and table id live in the cartridge's path buffers. Nothing below
-; is a buffer.
+; window and is read from there IN PLACE, the screen's rows are the cartridge's
+; (it writes the display kernel's code from them), and the player name and
+; table id live in the cartridge's path buffers. Nothing below is a buffer.
 
 ; ---------------- the banks ----------------
 ; A bank switch replaces every byte of $1000-$17FF, so each bank carries its
-; own copy of every module it calls; only zero page crosses. The text planes
+; own copy of every module it calls; only zero page crosses. The screen's rows
 ; and the reply window are CARTRIDGE state and survive the switch, which is
 ; why a bank change is a screen change and nothing has to be copied.
+;
+; Banks $0F and up are not ours: the cartridge serves the 36-column kernel's
+; code as banks $10-$1D, and $0F hands the console its own bank back.
 ;
 ; Image = (N+1) * 2048 with N in {1,3,7,15} -- MAME's cart slot accepts no
 ; other size -- so seven banks and 16K.
@@ -63,9 +65,9 @@ ENMENU  EQU     6               ; the in-game menu
 ENLEAVE EQU     7               ; the menu bank: send /leave, then the lobby
 ENNAME  EQU     8               ; the keyboard
 ENDRAW  EQU     9               ; the compose bank: recompose the whole table
-ENDRSEA EQU     11              ; the compose bank: the eight seats only
 ENCLRK  EQU     12              ; the keyboard bank: clear the lobby's server
                                 ;   key, then on to ENLEAVE
+ENEDIT  EQU     13              ; the keyboard, to change the name
 ENGRUN  EQU     10              ; the table, ALREADY composed -- just run. The
                                 ;   one that comes back from ENDRAW, and the
                                 ;   reason ENGAME cannot be reused: ENGAME
@@ -107,9 +109,9 @@ GMOVET  EQU     85              ; seconds allowed, already net of a grace
 GVIEW   EQU     86              ; 1 = you are a spectator
 ; THE ONE FIELD THAT MAKES THIS TEXAS HOLD'EM. community[11] is five shared
 ; cards as two lowercase ASCII bytes each and a NUL, and its LENGTH is the
-; street: empty (or a single "??") pre-flop, six bytes at the flop, eight at
-; the turn, ten at the river and the showdown. Everything after it is 5 Card
-; Stud's layout shifted eleven bytes along, which is the whole diff.
+; street: empty pre-flop, six bytes at the flop, eight at the turn, ten at the
+; river and the showdown. Everything after it is 5 Card Stud's layout shifted
+; eleven bytes along, which is the whole diff.
 GCOMM   EQU     87              ; community[11]
 GNMOVE  EQU     98              ; how many of validMoves[] are live
 GMOVES  EQU     99              ; 5 slots ALWAYS on the wire, MVSTRID apart
@@ -159,56 +161,56 @@ TBPLYRS EQU     30              ; players[6], the literal string "cur / max"
 TMAXLEN EQU     361             ; 1 + 10*36
 MAXTBL  EQU     10
 
-; ---------------- the screen: 12 columns, 21 rows ----------------
-;   0-15     eight seats, two rows each:
-;              upper   two hole-card ranks (pixels 2-13) | name, columns 8-11
-;              lower   two suit pips       (pixels 2-13) | bet or purse, 8-11
-;   16-17    the community board: up to five cards (pixels 2-30), with the
-;            pot in columns 8-11 of row 16 and YOUR purse in row 17's
-;   18-20    the bottom bar: the move menu with the red bar on the selection,
-;            or WAITING ON <name>, or a page of the end-of-hand banner
+; ---------------- the screen: 36 columns, 14 rows ----------------
+;   0        TEXAS HOLDEM [][][][][]       POT 12345
+;   1-8      a seat a row, in the seat's status colour:
+;               NAME....$PURSE  BET  [][]
+;   9-13     the bottom panel: the moves, one a row, with '>' on the
+;            selection and its clock; or WAITING ON <name>; or the
+;            end-of-hand banner, whole
 ;
-; TWENTY-ONE ROWS IS THE HARDWARE, not a choice. The cartridge publishes six
-; 128-byte planes and the kernel's inner loop is `lda $1800,y` -- four cycles
-; and never five, only because a 128-byte-aligned base plus Y < 128 cannot
-; carry. 21 * 6 = 126 <= 128 and there is no twenty-second row at any price.
+; The cartridge's kernel draws the rows (cdisp36.inc). Its text colour is per
+; row, which is what carries a seat's status, and each row's background is the
+; cartridge's too: set once, at cold start, to the felt's two greens. The
+; selection bar is whichever row has '>' in column 0, as CONFIG's is.
 ;
-; So the budget is forced. Eight seats at two rows is sixteen of the
-; twenty-one and the board is two more, which leaves THREE for the bar where
-; 5 Card Stud had four -- and 5 Card Stud's separate header row is gone, its
-; two numbers moved into the four columns the board cannot reach.
-;
-; WHY THE BOARD IS BELOW THE SEATS AND NOT ABOVE THEM. The seam line turns a
-; row number into a seat index, and it has four spare cycles out of seventy-
-; six. With the seats first that index is just `row >> 1` -- no DEX at all,
-; two cycles CHEAPER than 5 Card Stud -- and the board and the bar are both
-; chrome and both above RBOARD, so one bound test covers them where a board at
-; the top would need two. See the seam line in cdisp.inc.
-;
-; A seat's status is carried by its COLOUR rather than by a character, which
-; is what pays for the four-character name and the four-digit value beside
-; every hand. Columns 4-7 of a seat row are blank felt: two cards reach pixel
-; 13 and the blitter clears planes 0-3 whatever it draws.
-RSEAT0  EQU     0
-RSEATH  EQU     2               ; rows per seat
-RBOARD  EQU     16              ; the community board, two rows
-RBAR0   EQU     18
-NBARROW EQU     3
+; [] is a CARD: a column pair drawn as one 7x12 tile from this client's own
+; glyphs (cards.inc), the face in the row's text colour with the rank and the
+; pip cut out to the felt. A pair starts on an EVEN column, so the board starts
+; at column 14 and the hole cards at 22 -- the fixed-width fields before them
+; put them there, and GHEAD and GSEATB check it.
+RHEAD   EQU     0
+RSEAT0  EQU     1
+CBOARD  EQU     14              ; the board's first card, an even column
+CHOLE   EQU     22              ; a seat's first hole card, an even column
+
+; The card glyphs' codes, in cards.inc's order.
+CARDBK  EQU     K36USER         ; the back
+CARDA   EQU     K36USER+1       ; the faces, in GRANKS' order: A 2-9 T J Q K
+CARDPIP EQU     K36USER+14      ; the pips, in GSUITS' order: h d c s
+NCARDG  EQU     18
+RBAR0   EQU     9
+NBARROW EQU     5               ; all five moves, so the menu never scrolls
+TCOLS   EQU     K36COL
+TROWS   EQU     K36ROW
 
 ; ---------------- colours (NTSC) ----------------
-CGREEN  EQU     $C4             ; the felt: the frame and the top/bottom bands
-CBLACK  EQU     $00             ; the panel
-CDARK   EQU     $02             ; alternate seat bands, so eight rows separate
-CRED    EQU     $44             ; the move bar
+CFELT0  EQU     $C2             ; the header's green
+CFELT1  EQU     $C4             ; the felt, alternating by row
+CFELT2  EQU     $C6
+CRED    EQU     $44             ; the selection bar, and no cartridge at all
 CWHITE  EQU     $0E             ; chrome, and your own seat
-CGREY   EQU     $0A             ; the other seats
-CDIM    EQU     $04             ; folded or departed
+CGREY   EQU     $0C             ; the other seats
+CDIM    EQU     $C0             ; folded or departed: dark on the felt. Not
+                                ;   $00, which TEND reads as "keep the colour"
 CGOLD   EQU     $1E             ; the seat to act
 
 ; ---------------- zero page ----------------
-; $80-$8C is the transport's (fujinet.inc) and $81/$82 the display kernel's;
+; $80-$8C is the transport's (fujinet.inc) and $81/$82 the display's;
 ; $A8/$A9 are INSCAN's. Everything else below is ours, and the stack must stay
 ; above $C0.
+K36PAR  EQU     $81             ; the frame's parity: 0 or 4 (cdisp36.inc)
+SAVSP   EQU     $82             ; the stack pointer, parked across the kernel
 ;
 ; $8D-$A7 is the ROM swap stub's landing ground in the firmware's own clients.
 ; This program never swaps -- it boots nothing -- so it is ours.
@@ -220,7 +222,7 @@ CDIDX   EQU     $84             ; a render loop's index. Its own cell because
                                 ;   the screen.
 CDTMP   EQU     $85             ; scratch. SHORT-LIVED means exactly that: any
                                 ;   routine you call may clobber it.
-; THE FRAME ENGINE (NEWFRM and FNFCHK, in the fixed tail; DFRAME in cdisp.inc).
+; THE FRAME ENGINE (NEWFRM and FNFCHK, in the fixed tail; DFRAME in cdisp36.inc).
 ; VBTIM is TIM64T from the end of VSYNC to the end of line 39 (the unblank is
 ; the WSYNC after it, on line 40). The timer is run to a MARK, VBTMIN short of
 ; the picture: work that is done by then gets its picture, work that is not
@@ -268,18 +270,24 @@ CDMIN1  EQU     $99
 CDERR   EQU     $9A             ; the last failure
 CDSTEP  EQU     $9B             ; where it happened
 
-; The display kernel's. CDSCOL is eight bytes and the kernel indexes it on the
-; seam line, which is why the seat colours are decided once per render rather
-; than recomputed per scanline out of the reply window.
-CDROW   EQU     $9C             ; the row being drawn, 0-20
-CDLINE  EQU     $9D             ; ink lines left in it
-CDBAR   EQU     $9E             ; the row the red bar is on, or $FF
-CDSCOL  EQU     $9F             ; eight seat colours, $9F-$A6
-
-; APICALL's return value, parked while CDMOVE is cleared. It borrows the
-; kernel's row counter, which is safe because the bank that issues requests
-; has no kernel in it -- the same bank-local overlap CDCNT and SNDCNT use.
-CDERR2  EQU     CDROW
+; APICALL's return value, parked while CDMOVE is cleared.
+CDERR2  EQU     $9C
+; The text colour FNENDR gives the row it ends. Never 0, which the cartridge
+; reads as "keep the row's colour".
+CDINK   EQU     $9D
+; The keyboard's -- NAME BANK ONLY, and dead across a bank switch except
+; CDNLEN, which is the committed name's length and has to survive the lobby.
+EDCOL   EQU     $9E             ; the grid cursor's column, 0-31
+EDROW   EQU     $9F             ; ...and row, 0-2
+EDLEN   EQU     $A0             ; characters in the edit scratch
+EDMENU  EQU     $A1             ; nonzero: ACCEPT / CANCEL / CLEAR is open
+CDNLEN  EQU     $A2             ; the name's length, for AKWRITE and a re-edit
+; FNENDR's wait on the cartridge's text generation.
+CDGEN   EQU     $A3             ; FNBTXG (or FNBGEN) before the row went
+CDGCNT  EQU     $A4             ; polls left
+; $A5 is the keyboard's beep (cdname.asm).
+CDKEYL  EQU     $A6             ; buttons pressed while BANKCMP composed, for
+                                ;   the table to act on when it is back
 
 CDPOLL  EQU     $A7             ; frames until the next poll
 CDSEL    EQU    $AA             ; list cursor, or the selected move
@@ -295,31 +303,23 @@ CDNPLR   EQU    $AC             ; playerCount from the last reply
 CDROUND  EQU    $AD             ; round
 CDACT    EQU    $AE             ; activePlayer, $FF for nobody
 CDNMV    EQU    $AF             ; validMoveCount
-CDMVTOP  EQU    $B0             ; the first move row shown, when there are
-                                ;   five and only four rows to show them in
 CDCLK    EQU    $B1             ; the local move countdown, in seconds
 CDTICK   EQU    $B2             ; frames until it ticks
 CDLRSUM  EQU    $B3             ; the lastResult checksum
 CDLRPG   EQU    $B4             ; banner page, 0 = not showing
 CDLRHLD  EQU    $B5             ; frames this page is held
 CDPRVAC  EQU    $B6             ; the previous activePlayer, for the turn edge
-CDMHELP  EQU    CDSELHD         ; the help screen is up -- MENU BANK ONLY.
-                                ;   The purse overlay is GAME BANK ONLY.
-CDSELHD  EQU    $B7             ; SELECT held, so the value fields repaint on
-                                ;   the change and not every frame
+CDMHELP  EQU    $B7             ; the help screen is up -- MENU BANK ONLY
 CDMOVE   EQU    $B8             ; the staged move code, 2 bytes and a NUL
 CDENT    EQU    $BB             ; EN*: what the bank being entered should do
 CDFRAME  EQU    $BC             ; a free-running frame counter
 CDVIEW   EQU    $BD             ; the spectator flag, after the server hack
 CDREDRW  EQU    $BE             ; nonzero: clear every row before composing
 CDPRVRD  EQU    $BF             ; the previous round, for the deal cue
-CDNLEN   EQU    CDPRVRD         ; characters typed so far -- NAME BANK ONLY.
-                                ;   The deal cue is GAME BANK ONLY, and the
-                                ;   two banks are different 2K images.
 
 ; How long the banner holds a page, and how long a poll waits. The move clock
 ; is WALL CLOCK on the server, so these are real seconds and a run that is not
 ; throttled sits at "starting in 2" forever.
 POLLFRM EQU     90              ; ~1.5s between /state polls
 FAILFRM EQU     150             ; ~2.5s after a failure
-LRHOLD  EQU     90              ; ~1.5s a banner page
+LRHOLD  EQU     180             ; ~3s for the banner, which is one page

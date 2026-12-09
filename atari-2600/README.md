@@ -1,361 +1,393 @@
-# FujiNet Texas Hold 'Em — Atari 2600
+# FujiNet Texas Hold'em — Atari 2600
 
-The 5 Card Stud client for this console, moved forward one struct field — on a
-machine with **128 bytes of RAM, no framebuffer, one button and four
-directions.**
-
-Converted from
-[`fujinet-5cardstud/atari-2600`](https://github.com/dillera/fujinet-5cardstud)
-(branch `add-atari2600`), whose README is the lessons-learned document for this
-hardware and which this one does not repeat. Read that first. What follows is
-only what Hold'em changed.
+A conversion of the 5 Card Stud client for the same console
+(`fujinet-5cardstud/atari-2600`), on a console with **128 bytes of RAM, no
+framebuffer, one button and four directions.** What Hold'em changes is small
+and listed under [What Hold'em changes](#what-holdem-changes); the rest of
+this document is the 5 Card Stud client's, which is this one's too.
 
 Talks to the cartridge in
-[`fujinet-firmware/pico/atari-2600`](https://github.com/FujiNetWIFI/fujinet-firmware)
-— branch **`2600-experiment`**, see Building — and to
-`https://th.carr-designs.com/` in the `?bin=1` binary wire format.
+[`fujinet-firmware/pico/atari-2600`](../../fujinet-firmware/pico/atari-2600),
+and to `https://th.carr-designs.com/` in the `?bin=1` binary wire format.
 
 ```sh
-make                # build/texas.bin, 16384 bytes
-make layout         # the screen with no network at all
-make frame          # is every frame 262 scanlines? (no network)
-make run            # in a window
-make drive          # headless, plays a hand against the live server
-make board          # the community board, as plane bytes, across a hand
-make resettest      # a 6507 restart, mid-hand
-make resetleave     # the RESET switch: menu, leave, back to the list
-make hosttest       # the cartridge's card art, bit for bit
+make                       # build/texas.bin, 16384 bytes
+make run                   # in a window
+make drive                 # headless: type a name, sit, play
+make frames                # every picture on line 40 of 262, through it all
+make shots                 # a snapshot of every screen
+make resettest             # a 6507 restart, mid-hand
+make resetleave            # the RESET switch: menu, leave, back to the list
+make hosttest              # the cartridge's kernel generator, colours and glyphs
 ```
 
-## What Hold'em changed
+**It needs cartridge firmware with the 36-column kernel** (`FN_BLIT_K36`,
+fujinet-firmware #2641), **its row colours** (`FN_BLIT_K36BG`, #2645) **and
+client glyphs** (`FN_BLIT_K36GLYPH`). On firmware without the kernel the first
+frame jumps into a bank that is not there and the console crashes; without the
+other two it runs, with black rows, a blue bar and `??` for every card.
 
-**One field.** `Game` gains `char community[11]` at offset 87 and everything
-after it shifts eleven bytes: `validMoveCount` 87→98, `validMoves` 88→99,
-`playerCount` 153→164, `players` 154→165, and the struct 418→429. `Player` (33
-bytes), `ValidMove` (13), `Table` (36) and `/tables` are byte-identical.
-`support/host-test/holdem_host_test.c` `_Static_assert`s all of it.
+## What Hold'em changes
 
-429 still fits the cartridge's 512-byte reply window whole, so the read-in-place
-design — the server's reply is never copied into console RAM, because there is
-no console RAM to copy it into — survives untouched.
+- **The wire.** `community[11]` sits at offset 87, so everything after it is 5
+  Card Stud's layout eleven bytes along: `validMoves` at 98, `playerCount` at
+  164, the players at 165, 429 bytes at most. `hand[11]` holds two cards.
+- **The server and the key.** `th.carr-designs.com`, and the lobby's appkey is
+  key 8 (`AKSRV`), Hold'em's.
+- **The board** is in the header, between the title and the pot; it says
+  which street it is by how much of it is dealt. With nobody to act, the bar
+  names the street (`PRE-FLOP`, `FLOP`, `TURN`, `RIVER`, `SHOWDOWN`).
+- **No brackets.** In Hold'em you always see both your own cards; every other
+  seat arrives masked (`????` live, `??` folded) until the showdown.
+- **The cards are cards** — see below.
+- **Two fixes 5 Card Stud still has:** an all-in seat (status 4, if the server
+  ever sends it) is not dimmed as folded, and a fresh turn retires the banner
+  so the move menu is not hidden while the clock runs.
 
-**`hand[11]` now holds two hole cards instead of five**, keeping its old width.
-**`FN_BLIT_CARD` needed no change at all** for that, which is the happiest
-accident in the port: `vcs_render_cards()` reads exactly eleven bytes, stops at
-the first NUL rank and blanks every later slot. Eleven is the width of *both*
-`hand[11]` and `community[11]`, so the board's read stops at `community[10]` and
-never reaches `validMoveCount` at 98. A two-card hand, a three-card flop and a
-five-card river are the same call.
+## The cards
 
-**`FN_CARD_HIDE0` is gone.** 5 Card Stud hid your own down-card until the
-showdown. In Hold'em you are entitled to both of yours: the server sends them in
-the clear and masks everyone else's on the wire — `"????"` for a live hand,
-`"??"` for a folded one, the real characters at the showdown. The flags byte is
-zero everywhere.
+A card is a **column pair drawn as one 7×12 tile**: the face in the row's
+text colour, with the rank cut out at the top left and the pip below it, in
+the row's background. The pictures are this client's, in `src/cards.inc`,
+not the cartridge's: the bank-0 cold start hands them over with
+`FN_BLIT_K36GLYPH` (18 glyphs, 216 bytes), and the cartridge keeps them until
+the kernel goes off.
+
+The kernel draws each column pair as the XOR of its two columns' glyphs, so a
+card is a FACE (13 ranks and the back) in the even column and a PIP (4 suits)
+in the odd one, and fifty-two cards cost eighteen glyphs. A card must start on
+an even column: the board on 14, the hole cards on 22, which the fixed-width
+fields before them put there and the assembler checks. A new picture is an
+edit to `cards.inc`; no firmware changes.
+
+Red suits are not possible: the kernel colours whole rows (see The screen).
+
+## What is different about this console
+
+Everything follows from two facts, and the second is the one that shapes the
+design.
+
+**There are 128 bytes of RAM and the stack mirrors into the top of them.** So
+the cartridge holds the state. The server's 429-byte `Game` struct sits in the
+cartridge's 512-byte reply window and is read from there *in place* — that
+window is 512 bytes and not 256 precisely so that a `Game` and a `Tables` both
+land in one slice and no client ever has to page one. The player name and the
+table id live in the cartridge's 256-byte path buffers. URLs are streamed a
+character at a time straight into the TX page. Nothing in this client is a
+buffer, and the two strings it does copy are copied cartridge-to-cartridge.
+
+**There is no framebuffer**, so the cartridge draws the screen. It runs
+Omegamatrix's **36 Character Kernel** (AtariAge, 2021, used with his
+permission), whose glyphs are the *immediate operands* of unrolled code: the
+cartridge writes that code from the rows this client sends it and serves it as
+banks `$10-$1D`. The console positions the sprites, selects the first kernel
+bank, and gets its own bank back at `$17FD`. 14 rows of 36 columns, a 3×12
+glyph in a 4-pixel cell, every character drawn on alternate frames.
 
 ## The screen
 
 ```
- row  0-1    seat 0 (YOU)   [7][9]              THOM   cards cols 0-3
- row  2-3    seat 1         [?][?]              0100   text  cols 8-11
- ...
- row 14-15   seat 7         [?][?]              0250
- row 16      board          [9][A][K][3][6]     1250   the pot
- row 17                     [h][s][d][d][h]     4980   YOUR purse
- row 18-20   the bar        the move menu with a full-width red bar on the
-                            selection and the move clock; or WAITING ON
-                            <name> over the street; or a page of the
-                            end-of-hand banner
+ 0   TEXAS HOLDEM [A♥][K♠][T♦]      POT  1200     the header and the board
+ 1   THOMC   $  850   10  [A♠][A♦]                a seat a row, in its
+ 2   ALICE   $  950   20  [##][##]                status colour
+ ..
+ 9  >CALL 10    07                                the bottom panel: the
+10   RAISE 20                                      moves, with the bar and
+11   FOLD                                          the clock; or WAITING ON
+                                                   <name>; or the banner
 ```
 
-**Twenty-one rows is the hardware, not a choice.** The cartridge publishes six
-128-byte planes and the kernel's inner loop is `lda $1800,y` — four cycles and
-never five, *only* because a 128-byte-aligned base plus `Y < 128` cannot carry.
-`fuji_mailbox.h` calls that alignment load-bearing. 21 × 6 = 126 ≤ 128 and there
-is no twenty-second row at any price.
+A seat row is the name, the purse, the bet (clamped to 9999 in its four
+columns) and the two hole cards (`[##]` is a back: a card the server does not
+show you). Each `[..]` is one card tile, two columns wide (The cards).
 
-So the budget is forced. Eight seats at two rows is sixteen of the twenty-one
-and the board is two more, which leaves **three bar rows where 5 Card Stud had
-four** — and its separate header row is gone, its two numbers moved into the
-four columns a five-card bed cannot reach.
+**Colour is per row**, and that is the kernel, not a choice: its code writes
+`GRP0`/`GRP1` every few cycles with no cycle free mid-line, so a colour can
+change only between rows. Per-card suit colour is not possible on it; suits
+are told apart by shape. What the row colour carries instead is a seat's status:
+gold to act, white for you, light grey for the others, dark for a seat that
+has folded or gone.
 
-### Why the board is below the seats
+The **backgrounds are the cartridge's**, set once at the cold start
+(`LFELT`): a dark green header, then two greens by turns, and a red bar. The
+bar is whichever row has `>` in column 0, as CONFIG's is, so the move menu,
+the table list and both menus put a `>` on the selection and the cartridge
+does the rest. The black border is `PF0` down both edges, over the comb the
+kernel's `HMOVE` leaves on the left.
 
-Because the seam line has four spare cycles out of seventy-six, and this is
-where they go.
+**The keyboard is the lobby's and CONFIG's**: 32 columns by 3 rows is exactly
+ASCII 32-127, so the cursor *is* the character, with a `^` under its column
+on the row below. FIRE types; the last cell is backspace. SELECT opens
+ACCEPT / CANCEL / CLEAR over it. The name is typed into the cartridge's edit
+scratch (path buffer 3) and only ACCEPT commits it, so CANCEL is safe; it is
+two to eight characters, and only what a URL can carry (`A-Z a-z 0-9 - . _
+~`), with a buzz for anything else. SELECT on the table list opens it on the
+current name.
 
-The seam turns a row number into a seat index. With the seats first that index
-is `row >> 1` outright, where 5 Card Stud paid a `DEX` to bias it — and because
-the board and the bar are *both* chrome and *both* above `RBOARD`, one `cpx`
-separates them from the seats where a board at the top of the screen would have
-needed two. The seat path lands at **70 cycles against 5 Card Stud's 72**.
+## The banks
 
-That matters because this is a `WSYNC`-bounded loop: a seam line that runs past
-76 does not glitch, it silently costs a **second scanline on every seat row**,
-and the screen still looks entirely like text. `make frame` is the only thing
-that finds it — 1199 of 1199 frames at exactly 262 scanlines.
-
-The layout is pinned at assembly time rather than in a comment:
-
-```asm
-        IF      RSEAT0<>0
-        ERROR   "the seam line's LSR assumes the seats start at row 0"
-        ENDIF
-        IF      RBOARD<>RSEAT0+MAXPLYR*RSEATH
-        ERROR   "the seam line's single bound test assumes the board follows the seats"
-        ENDIF
-```
-
-### The pot is four digits, and 5 Card Stud's was five
-
-Four columns is what is left beside a five-card bed. A Hold'em pot passes 9999
-at a full table far more readily than a stud pot did, and a clamped 9999 is
-honest where a truncated 2345-out-of-12345 is a lie about an order of magnitude.
-`CDCL4` already existed for the seat fields.
-
-### There is no street label on the board, and there is one on the bar
-
-The board announces its own street once three cards are down — and rounds 0, 1
-and 5 all show an empty board, which is exactly when the word is worth having.
-So it goes where 5 Card Stud printed `ROUND` over a bare digit, which in this
-game would be a number standing in for a word every player already has. Eight
-space-padded bytes an entry indexed by the round, so the field needs no
-terminator and a shorter name leaves nothing of a longer one behind it.
-
-### Columns 4-7 of a seat row are blank felt
-
-Two hole cards reach pixel 13, but `FN_BLIT_CARD` clears all four card planes —
-columns 0-7 — whatever it draws. Reclaiming those eighteen pixels for an
-eight-character name and a per-seat last-move field needs a slot count in
-`FN_HOT_BLIT_CNT` and a firmware change. Deliberately not taken.
-
-## The board shrinks for free
-
-The case every sibling port in this family got wrong once: `"????"` becomes
-`"??"` when a seat folds, and a five-card river becomes an empty board on the
-next deal. Fields that shrink without a clear leave the old ones showing.
-
-**There is no blanking code here and there does not need to be.** `card_line()`
-builds each plane byte from zero and stores it *whole* rather than merging, over
-all four planes and all six lines of both rows — so one blit rewrites the entire
-48-byte bed and a board going to empty writes 48 zeros. The Intellivision port
-carries a `prev_community` and a blanking loop for this; do not port them, and
-there is no byte of zero page to hold one anyway.
-
-`make board` asserts it against a live server, and saw it: flop `9haskd`, turn
-`+3d`, river `+6h`, then **zero cards on the next deal.**
-
-## Two bugs inherited from 5 Card Stud, fixed here
-
-**The end-of-hand banner never reached page two.** `GLRNEXT` stashed the next
-page number in `CDTMP`, called `GLRROW` — which takes `CDTMP` for its own row
-counter and leaves it at zero — and read the zero back. Zero means "no banner
-showing", so every result long enough to need a second page showed the first and
-cut straight to the move menu. It is this client's own "`CDTMP` is not safe
-across a call" rule, in the one place it was not applied. Nothing is carried
-across the call now: page N+1 begins at row N×`NBARROW`, and `CDLRPG` is already
-N.
-
-**A status byte is an enum, not a scale.** `cmp #PSFOLD / bcs GSDIM` dimmed
-everything ≥ 2. Hold'em has `PSALLIN = 4` — a seat still in the hand and simply
-out of chips — so an unsigned `>=` greyed out the one player who cannot fold.
-Only 2 and 3 are out now. (The sources disagree about whether the `bin=1`
-serializer ever emits a 4; this client is correct either way.)
-
-## Bank sizes, and the bank that got its space back
-
-`cdgame` had **thirty spare bytes of 2048** in the client this came from, and
-that was the binding constraint on the whole port — `GBOARD` is bigger than the
-`GHEAD` it replaces.
-
-It was also a mirage. Since the chunked compose landed, *both* whole-table entry
-points go to `cdcomp`: `GWARM` jumps `ENDRAW` and the SELECT repaint is
-`ENDRSEA`, and both are `BANKCMP`. `cdgame` reaches only `GBAR` and `GFAIL` from
-its frame hook — so the seat renderer, the header and `CDCARD` were being
-assembled into four banks that never called them. `GRENDER` was dead in *every*
-bank; nothing had called it since the compose was split.
-
-Gating that half of `render.inc` and `state.inc` on `CDBANK=BANKCMP` — the same
-"a bank leaves out what it never calls" rule `cdlib`, `cdisp`, `net` and `url`
-already run on — is what pays for the board:
-
-| bank | 5 Card Stud | here |
-|---|---|---|
-| `cdlobby` | 830 spare | 889 |
-| `cdgame` | **30** | **346** |
-| `cdnet` | 839 | 843 |
-| `cdmenu` | 826 | 886 |
-| `cdname` | 657 | 717 |
-| `cdcomp` | 244 | 179 |
-
-## A chunk is the unit of what the player sees, not just of cycles
-
-`cdcomp` composes a chunk per frame, each sized to fit a 2,812-cycle vblank,
-with the picture up throughout. 5 Card Stud's header was one row and shared step
-zero with `FNCLS`; the board is two rows, and two four-digit `CDDEC`s plus
-`FNCLS`'s 913 cycles come to about 2,900 in the worst case — over budget, and a
-chunk that overruns is not absorbed.
-
-**The first fix was to split the board across two frames, and that was wrong.**
-Composing a text row writes all *six* planes, which is why the rows are composed
-before the blit and not after it — so the rank row was cleared in one frame and
-the cards not repainted until the next. Every poll, for exactly one frame, the
-board lost its ranks and kept its pips. `emu/bedwatch.lua` caught it on **41 of
-86 bed changes**; `make board` could not, because it only ever looks at a
-settled board, and every assertion it makes was true.
-
-`GSEAT1` has always composed a seat's two rows *and* blitted its cards in one
-step, for exactly this reason. So the board is whole again and the **clear** is
-what moved out: `CSCLR` runs `FNCLS` only when `CDREDRW` asked for one — a new
-table, not an ordinary poll — and falls straight through to the board in the
-same frame when it did not. Board 1,950 cycles worst case, clear 913, budget
-2,812, and they never share a frame. `ENDRSEA` still enters at `CSSEAT`.
-
-## Every bank that draws the table must agree about its rows
-
-`CDBGT` is the kernel's row-background table and each bank carries its own,
-because a bank switch replaces the whole low half and each bank is a different
-screen — the lobby's list wants no bands where eight two-row seats need them to
-separate at all.
-
-**Three copies is the architecture. Three sources of truth was a bug.** When the
-seats moved to row 0 and the board to 16-17, `cdgame` and `cdcomp` were edited
-and **`cdnet` was not** — and `cdnet` draws the table too, because `NFRAME` keeps
-the picture up through a `/state` rather than blanking the screen for the round
-trip. The symptom is easy to misread: the table looked right, and every poll the
-grey bands jumped by one row for the length of the transaction. A shimmer once
-every ninety frames reads as a display timing fault, not as a stale table.
-
-They come from `src/tablebgt.inc` now, so there is nothing left to keep in step —
-and `tools/checkbgt.py` reads the bytes back out of each bank's own listing and
-fails the build if they ever disagree again. It was tested by reintroducing the
-drift.
-
-## The banner no longer hides the move menu
-
-`GBAR` hands the whole bar to the banner whenever `CDLRPG` is set, so a result
-is not merely crowding the move menu — the menu is not drawn. Four rows a page
-was two pages and about three seconds; **three rows a page is up to three pages
-and four and a half**, with the move clock running the whole while and
-submitting the highlight from behind a banner the player never saw past. A fresh
-turn retires the banner now. The last hand's result stops mattering the moment
-this one needs an answer.
-
-## Building
-
-**The cartridge half is on a branch.** `pico/atari-2600`'s FujiNet cart —
-`fuji_mailbox.h`, `tools/checkdefs.py`, `tools/checkrom.py`, `emu/apply.sh`,
-`firmware/host_test/` — lives on the firmware's **`2600-experiment`** branch and
-nowhere else, and `build.sh` reaches into two of those on every build. A
-worktree keeps it off whatever branch the firmware repo is on:
-
-```sh
-git -C ~/Workspace/fujinet-firmware worktree add ~/Workspace/fn-2600 2600-experiment
-make FUJI_FIRMWARE=~/Workspace/fn-2600         # or edit the Makefile default
-```
-
-Then `asl`/`p2bin` (Macroassembler AS, found on `PATH` or at `~/asl`), a MAME
-with `emu/apply.sh` grafted into it, and a `fujinet-pc` listening on BoIP
-`127.0.0.1:9995`.
-
-## How it is checked
-
-Nothing here is believed from a screenshot. At 3×5 `S`/`5` and `O`/`0` are one
-picture, and the card art is not on the cell grid at all, so it is compared as
-**plane bytes**.
+Seven 2K banks and the fixed half: 16384 bytes, one of the four sizes MAME's
+cart slot accepts. A bank switch replaces every byte of `$1000-$17FF`, so each
+bank carries its own copy of every module it calls; only zero page crosses,
+and the screen's rows and the reply window are cartridge state that survives.
+Banks `$0F` and up are the kernel's.
 
 | | |
 |---|---|
-| `make hosttest` | `FN_BLIT_CARD`'s art bit for bit, in the cartridge's own host harness |
-| build gates | `checkdefs.py`, `checkrom.py`, `checkbanks.py`, `checkbgt.py`, `mktail.py` — all fail the build |
-| `make layout` | the kernel, the colours and the 21-row geometry with no network, including all eight seats, which a live table does not always fill |
-| **`make frame`** | **every frame exactly 262 scanlines.** This is how the seam line is checked. 1199 of 1199 |
-| `make drive` | types a name, sits at a live table, plays — and dumps `hand[11]`, `community[11]` and both card beds' plane bytes |
-| **`make board`** | the community board as plane bytes across a whole hand: the seam, the pitch, pixel 7, the street count, and the shrink |
-| `make resettest` | a 6507 restart mid-hand: the sequence carried on from the cartridge rather than restarting in RAM |
-| `make resetleave` | the RESET *switch* at a table: the menu opens, `/leave` then `/tables` go out, the lobby comes back with ink on it |
+| 0 `cdlobby` | the cold start and the table list |
+| 1 `cdgame` | the table: display, render, bet |
+| 2 `cdnet` | one request, and back |
+| 3 `cdmenu` | the in-game menu, leaving, help |
+| 4 `cdname` | the keyboard and the shared username |
+| 5 `cdcomp` | compose the whole table, a chunk per frame, with the picture up |
+| 6 | spare, a stub back to bank 0 |
 
-`emu/bedwatch.lua` is not a pass/fail test and is not in the table above. It
-dumps the board bed on every frame it *changes*, which is how the half-composed
-board was found — a settled-state test cannot see a fault that lasts one frame.
-Expect exactly one "SPLIT" per session, at step 0: that is this harness sampling
-inside `FNCLS` on the frame a table is entered, and `APPVBL` finishes before the
-kernel draws a line, so the raster never shows it. More than one, or any at
-step 1, is the two-chunk bug coming back.
+**The fetch has a bank of its own, and that is why there are seven.**
+`net.inc` and `url.inc` are 550 bytes together and the game bank needs every
+byte it can get; it came in 552 bytes over with the network in it. A poll
+happens every ninety frames, so paying a bank switch for one costs nothing.
 
-Seat 0 holding `7h9d`, decoded out of the planes rather than looked at:
+**It draws while it waits.** Both of a request's waits -- the settle loop's
+delay and `NPGO`'s wait on `ACKSEQ` -- go through `NFRAME`, which is
+`DFRAME`: the cartridge still holds the rows the last screen composed and
+nothing is composed while a request is out, so the picture stays up through
+every request, the lobby's as well as a poll.
+
+**The frame engine** (`NEWFRM` and `FNFCHK` in the tail, `DFRAME` in
+`cdisp36.inc`) is what keeps the picture still through all of it. A frame
+ends inside the next one's blanking: `DFRAME` finishes with `NEWFRM`, which
+gives the VSYNC and starts the timer, and returns. Everything between two
+`DFRAME` calls runs against that timer instead of being added to the frame.
+The timer runs to a *mark*, nine ticks short of the picture; work done by
+then gets its picture, work that is not leaves the frame blank (`FNFCHK`
+times its end and starts the next one). The nine ticks are where `DFRAME`
+positions the kernel's sprites, which CONFIG does in `NEWFRM`; the tail has
+no room for them. The budget is 34 ticks, 2,176 cycles, for the caller's work
+*and* the hook, and anything that can run longer must call `FNFCHK`, or the
+blank frame is timed from too late. `emu/frames.lua` (`make frames`) judges
+it: every picture on line 40 of a 262-line frame, every blank frame within
+six lines of 262, with `ACKSEQ` held back like a real cart. It passes 6,299 of
+6,299 over a hundred seconds at a table, and the only blank frames are on a
+screen change.
+
+**`cdcomp` is here for TIMING, not size.** Composing the table is several
+times a frame's vblank, so it composes **a chunk per frame** with the picture
+up: the header, each seat in two halves (a row of two decimal fields and a
+hand is more than one vblank), the cues, then the bottom panel -- or a new
+banner, a row a frame. About twenty frames, during which the table is part
+old and part new. How many chunks fit is asked of the timer (`CDROOM`), and
+`TIMINT` is tested before `INTIM` is read, because reading `INTIM` just past
+zero clears the latch `DFRAME` waits on and loses the mark. The table reads
+no input meanwhile, so `cdcomp` keeps what is pressed in `CDKEYL` for it.
+
+`cdgame` carries only the bottom panel. A cursor key repaints the two move
+rows it touches and the clock repaints its own row, a second at a time: the
+whole menu is most of a vblank and the clock used to cost a blank frame a
+second.
+
+**The shared transport and the text primitives are in the fixed tail.**
+`$1F20-$1FFB` is the one region every bank sees at the same address, so it is
+the only place shared code can live. `CDGOTO` resets the stack and then
+switches; `KGO`, three bytes in, is the same switch without the reset, which
+is how the display enters the kernel's banks with `S` already the kernel's. `tools/mktail.py` reads the addresses back out of
+the tail's own listing into `build/tail.inc`, so there is no hand-maintained
+address list to go stale.
+
+A bank switch is a JUMP, never a call — the store that switches is the last
+instruction fetched from the old bank — so "where to carry on" is **data**, in
+`CDENT`. That is the Odyssey² port's `X_RET` by another name.
+
+## The network layer
+
+Four requests, and `/move/XX` **replaces** `/state` for that poll: its reply
+*is* the next state, so there is no separate submit anywhere.
 
 ```
- rank row      pip row          slot 0 = 7 of hearts
- .###.  .###.  .#.#.  ..#..     slot 1 = 9 of diamonds
- ...#.  .#.#.  #####  .###.     planes 2-3 all zero: the three
- ...#.  .###.  #####  #####       undealt slots blank themselves
- ...#.  ...#.  .###.  .###.     line 5 always zero: the seam
- ...#.  .###.  ..#..  ..#..     pixel 7 never inked: FN_CARD_X0
+N:<endpoint>tables?bin=1
+N:<endpoint>state?table=<id>&player=<name>&bin=1
+N:<endpoint>move/<CC>?table=<id>&player=<name>&bin=1
+N:<endpoint>leave?table=<id>&player=<name>&bin=1
 ```
 
-### Three harness bugs found on the way, two of them inherited
+Seven rules, each learned the hard way somewhere in this family:
 
-- **`drive.lua` sampled the table count the instant bank 0 appeared**, which is
-  when the lobby bank starts running and not when its `/tables` has come back.
-  With a username already in an appkey the boot arrives there within a frame or
-  two, so it read the zero `CDCNT` was initialised to and reported an empty
-  lobby against a server holding five tables. Its own header says to wait on the
-  client's state rather than on frame numbers.
-- **`resettest.lua` waited 1200 frames after the reset** and then demanded
-  `ACKSEQ == before + 1`. By then the cold path has opened an appkey, read it
-  and fetched `/tables`; the 5 Card Stud client fails its own copy of that
-  assertion with identical numbers against a cartridge behaving perfectly. What
-  actually tells the two implementations apart is that the sequence *carried on*
-  rather than restarting at 1, and that is what is asserted now.
-- **`frame.lua`'s pass threshold was calibrated by running the unmodified 5 Card
-  Stud client through it.** Two frames per poll are long by construction — the
-  transaction tail in bank 2 and the handover into bank 5 — and both land after
-  a drawn picture rather than before one, so nothing moves for them. The control
-  reports 1174 of 1199 frames at 262 with a worst of 292; this client reports
-  8825 of 8999 with a worst of 291. Failing on those would be failing on the
-  reference. The bug the test exists for looks nothing like it: a long seam line
-  costs every seat row a scanline, *systematically*.
+1. **The CLOSE goes at the START of the next request**, never after the READ.
+   Every transaction repaints the reply window and every screen renders
+   straight out of it between polls.
+2. **Capture `RXLEN` immediately** after the READ; the next transaction
+   overwrites it with its own, which is always zero.
+3. **Settle `NET_STATUS` on two agreeing readings AND a minimum.** Two
+   agreeing readings alone is not enough — the Channel F port watched a
+   `/state` settle at 129 bytes of a 385-byte response.
+4. **Check STATUS byte 3.** The HTTP GET is deferred until the first STATUS
+   call, so that byte is the only place an HTTP error is visible; an error
+   page has a readable body and a plausible length.
+5. **Validate `165 + 33 * playerCount` against the reply length** before
+   believing any offset in it.
+6. **SEQ comes from the cartridge's own ACKSEQ + 1**, never from a counter in
+   RAM. There is no reset line on this connector.
+7. **Never read `$1D00-$1EFF`, and only `STA`/`STX`/`STY` may target them.**
+   No read-modify-write, no indirect store anywhere. `checkrom.py` is a static
+   proof of this, because the 6507 has no interrupts.
+
+No `&be=1`: the Go server's big-endian path is the road much less travelled,
+and the Intellivision port found pot and bet corruption on it that always
+landed on exact multiples of 256.
+
+## Controls
+
+| | |
+|---|---|
+| Stick | move the cursor — the move menu, the list, the keyboard |
+| Fire | select, submit, sit; type a character |
+| Stick left | the in-game menu; left again backs out. **RESET does the same** — see below |
+| Stick right | poll now |
+| SELECT | on the list, change your name; on the keyboard, ACCEPT / CANCEL / CLEAR |
+| RESET | **the in-game menu** — resume, how to play, or leave the table — and RESET again backs out of it. It is the button to reach for: the only labelled one the console has that the game is not already using, since the move menu owns up, down and fire. Leaving from there sends `/leave` and then a fresh `/tables`. It used to jump straight to the lobby with `ENCOLD`, which **abandoned the seat**: no `/leave` ever went out, the server held the place until its own timeout, and the table went on listing a player who had gone |
+
+The end-of-hand banner fires on a **checksum of `lastResult`**, not on the
+round. Triggering off the round is wrong twice over: at a small table where
+everyone folds, the server finishes the hand and deals the next without the
+round ever leaving 1, so there is no edge to see — and even at a full table
+the showdown can fall between two polls. It fills the bottom panel, broken
+on spaces, for three seconds: eighty characters fit in five rows of 36.
+
+The table is drawn **before** the banner is considered. The poll carrying the
+showdown message is the same one carrying the revealed hands, and by the next
+poll the server has dealt again.
+
+## Things that cost real time
+
+- **`OPEN_APPKEY` takes a six-byte packed struct, not four parameters.**
+  `AppKeyMixin::appkey_open()` does one `transaction_get()` of
+  `sizeof(appkey)` — creator as a u16, then app, key, mode and a **reserved**
+  byte that is not optional; leave it off and the firmware waits for a byte
+  that never arrives, which reads back as a timeout rather than a protocol
+  error. Sent as parameters it is NAK'd, so every boot fell through to the
+  keyboard and the shared username was never found. It also fails outright
+  when the adapter has no SD card mounted, which is not a client bug, and is
+  why the keyboard is the fallback rather than an error screen.
+- **RAM is not cleared by a reset, and `CDENT` lives in it.** A restart taken
+  at the keyboard came back into the *lobby's warm path*, which redraws a
+  table list out of a reply window that is holding a `Game` — so it read table
+  names out of the middle of `lastResult`. The cold stub forces `ENCOLD` now.
+- **The RESET switch is a SWITCH here**, `SWCHB` bit 0, which the program
+  reads. It reboots nothing at all unless the client acts on it, and the first
+  reset test pressed it and concluded the client had stopped talking. The test
+  uses `soft_reset()`; the client acts on the switch by choice — and what it
+  does with it is *open the in-game menu*, not restart. `make resettest` and
+  `make resetleave` are therefore two tests of two different things, and
+  neither substitutes for the other.
+- **A bank switch is a JUMP, so nothing ever returns through one** — and the
+  switches are taken from inside `APPVBL`, which `DLOOP` reaches with a `JSR`.
+  Two bytes of stack leaked per poll, a poll every ninety frames, and after
+  thirty-five of them the stack had grown down out of `$C0-$FF` and was
+  overwriting `CDMOVE`, `CDENT` and `CDFRAME`. The symptom was a bank entry
+  dispatching on an entry code that was really the low byte of a return
+  address, about fifty seconds into every session. The trampoline resets `SP`
+  now, which is the one place it can be got right once — and paying for those
+  three bytes is why `FNCLS` is not in the tail.
+- **`checkbanks.py` skipped every address above `$1800`** to ignore the flat
+  ROM's vectors, and so reported a bank whose code ran to `$1A28` as fitting.
+  It flagged five bytes of a string that straddled the boundary and hid the
+  other 550. A check that cannot see the failure it exists for is worse than
+  no check, because it is believed. It now skips only segments explicitly
+  `ORG`'d above the limit.
+- **Included lines in an AS listing carry an `(N)` include-depth prefix.**
+  Missing it made the same tool report a 1146-byte image as 331 bytes used.
+- **`CDTMP` is not safe across a call.** The per-frame input mask lived there,
+  every draw routine borrows it for scratch, and the input tests are
+  interleaved with draw calls — so the second test of a frame read a move
+  index or a string length as a button press. That walked the move cursor on
+  its own and, in the in-game menu, pressed LEAVE.
+- **`CDDEC` borrowed `CDTMP` for its field width** and silently ate the seat
+  loop's index, so the loop never terminated and the screen was never
+  unblanked. It uses no scratch cell at all now.
+- **The cartridge's rows survive a bank switch.** Returning to the lobby
+  without clearing left the game's seat rows and move menu showing under the
+  lobby's title and footer.
+- **A kernel bank selected before the cartridge has written the kernel is
+  open bus.** The first turn-on writes fourteen banks of code before it
+  answers, so `K36ON` waits for it in blank frames, a second and more, not
+  FNBGO's 256 polls.
+- **The cartridge has one row buffer.** `FNENDR` waits for `FN_B_TEXTGEN` to
+  flip before the next row begins, or a row begun while the cart is rebuilding
+  the kernel's code writes over the one it has not copied yet. MAME renders a
+  row on the spot and can never show this.
+- **`IF` conditions must be evaluatable in the assembler's FIRST pass.**
+  `CDBANK EQU BANKGAM` placed before the include that defines `BANKGAM`
+  assembles every bank with all three request paths in it.
+- **The unblank has to land on a line boundary.** Clearing `VBLANK` wherever
+  `APPVBL` happened to finish unblanked the raster mid-scanline, and on a
+  felt-coloured band that is a visible notch in the corner.
+- **`$1F0E` is not the console's bank.** While the kernel draws, it names the
+  kernel's bank, and a frame notifier samples mid-picture. The harnesses tap
+  the bank select (`emu/k36.lua`), and load that module once: a second copy's
+  tap replaced the first's and left `resetleave` waiting on a stale bank.
+- **A blank frame is timed from whenever `FNFCHK` notices the mark.** Copying
+  the server URL into the cartridge after an appkey call ran seven lines past
+  it with no checkpoint, and the first `/tables` frame was 269 lines.
+- **Throttled is not a performance choice.** The server's start countdown and
+  its move clock are wall clock, so an unthrottled run sits at "starting in 2"
+  forever and never gets a turn.
+- **MAME must run from its own tree** or `-autoboot_script` is silently
+  ignored; `SDL_VIDEODRIVER=dummy` wherever there is no `DISPLAY`;
+  `fujinet-pc`'s BoIP listener takes one client, so a stray MAME starves the
+  next run and the symptom is a hang, not an error.
+- **Re-run `emu/apply.sh` after any edit to a shared firmware source.** MAME
+  compiles its own copies.
+
+## How it is checked
+
+The screen is the cartridge's model, so the harnesses read it out of MAME's
+`k36text` share (`emu/k36.lua`): each row's text, its colour, its background
+and the bar's row. A snapshot is for the eye; MAME's TIA mis-draws the
+kernel's first two columns, so judge pixels from column 2, or in Stella.
+
+| | |
+|---|---|
+| `make hosttest` | the cartridge's kernel generator: every row's lines against Omegamatrix's ROM (with `K36_ROM=`), both frames walked a cycle at a time, the row backgrounds, the bar's colour, the suit glyphs, client glyphs in either column of every pair. |
+| build gates | `checkdefs.py` (the client's equates against the firmware header), `checkrom.py` (image size, the `"FUJI"` claim, the reset vector in the fixed half, no RMW or indirect store on the control pages), `checkbanks.py` per bank (to `$17FD`, the kernel's way back) and `mktail.py` on the tail. All fail the build. |
+| `make drive` | types a name on the keyboard, sits at a table and plays, dumping `hand[11]` beside the row that shows it. |
+| `make frames` | every picture on line 40 of 262 and every blank frame within six lines, through the name, the keyboard, a seat, polls, the menu and LEAVE, with `ACKSEQ` held back like a real cart. |
+| `make shots` | a snapshot and the rows of every screen: the keyboard and its menu, the list, the table, your turn, the banner, the menu and its help. Start it with no username key. |
+| `make resettest` | restarts the 6507 mid-hand with `soft_reset()` and asserts the cartridge's sequence carried across it. It fails, as it did before the 36-column kernel: the client makes more requests after a restart than it expects. |
+| `make resetleave` | presses the RESET *switch* at a table, walks the menu to LEAVE and fires: asserts the menu opened, that `/leave` then `/tables` went out, and that the lobby came back with a list on it. |
+| `emu/handoff.lua` | the lobby's join, below. |
+| `emu/lobbyjump.lua` | a cursor press on the list costs no frame: 262 lines each. |
+
+They want a private server and `fujinet-pc` (a network namespace: `unshare
+-rn`), never production. MAME is the single-driver `~/Workspace/mame-a2600`
+with the firmware's `emu/apply.sh` grafted in. `k36.lua` prints a card as
+two characters: `Ah`, or `#` and a space for a back.
 
 ## Not here
 
-- **Colour per suit**, which is unreachable: `COLUP0`/`COLUP1` are per scanline
-  over two fixed interleaved 8-pixel groups, so cards 1/3/5 and 2/4 can differ
-  from each other but never from their own suits. Shape carries the suits.
-- **PAL.** The kernel's line counts are NTSC and its constants are a
-  one-pixel-wide window found by byte-comparing the raster.
-- **Real hardware.** Bus timing is the one thing emulation cannot settle. Note
-  that a full recompose now fires `FN_BLIT_CARD` **nine** times where 5 Card
-  Stud fired eight, and that neither client polls `FN_B_BLITGEN` before the next
-  blit — in MAME the blit runs inside the store, so it cannot be seen there.
-- **The lobby server-override appkey** (Hold'em is registered as lobby key 8).
-  The endpoint is baked in at build time, as on the Astrocade. Deliberate.
-- **Dealing animations.** No sibling under 40 columns has them; a per-street
-  cue stands in — and it needed no new code, because in this game the round
-  *is* the street and `GCUES` already fired on that edge.
-
-## The frame engine
-
-The picture stays put through every network call. A frame ends inside the next
-one's blanking (`NEWFRM`, in the tail), the work between two `DFRAME` calls runs
-against the same timer, and work not done by the mark leaves the frame blank
-(`FNFCHK`) instead of late. `FNENDR`, `FNGO` and `CDWAIT` are the checkpoints.
-The budget is 34 ticks, 2,176 cycles; the board chunk (1,950) is only started
-with `CSBROOM` ticks left. Design and numbers: fujinet-5cardstud
-`atari-2600/README.md` (PR #38). `emu/frames.lua` (`make frames`) judges it:
-every picture on line 40 of a 262-line frame, `ACKSEQ` held back like a real
-cart. Before: 225 of 1,355 frames bad on 5 Card Stud; here 0 of 1,389.
+- **Colour per suit.** The kernel colours whole rows; see The screen.
+- **Real hardware.** The RP2040 firmware builds and `checksram.py` passes, but
+  bus timing is the one thing emulation cannot settle — the same position the
+  Channel F port is in.
+- **PAL.** The frame's line counts are NTSC.
+- **Dealing animations.** A per-street click stands in.
 
 ## The lobby handoff
 
 The lobby writes the joined table's server url, `<server>/?table=<id>`, to
-appkey creator 1, app 1, key 8 (Hold'em's own key, `AKSRV`) and boots us. The
+appkey creator 1, app 1, key 8 (the game's own key, `AKSRV`) and boots us. The
 username is key 0, shared by every game.
 
-`cdname` reads both at start-up (`SRVSET`) and goes straight to the table the
-lobby chose, skipping the client's own list; the C client keeps its list and
-takes only the server, but a lobby join that does not sit you down is the bug
-this fixes. The server goes into the cartridge's third path buffer, which is
-where `BLDURL` streams it from; with no key it holds the baked-in `ENDPOINT`.
-LEAVE goes by way of `cdname` (`ENCLRK`) and empties the key. A space in the
-username goes out as `+`. `emu/handoff.lua` checks it (see 5 Card Stud #39).
+`cdname` reads both at start-up (`SRVSET`). With a table in the key it goes
+straight to `ENGCOLD`, as the list's own join does, and never shows the
+client's list. The server in the key goes into the cartridge's third path
+buffer, which is where `BLDURL` streams the server from; with no key (or an
+empty one) it gets the baked-in `ENDPOINT` instead, so a build that talks to
+one server still follows a lobby that lists another. A space in the username
+goes out as `+`, as the C client sends it.
+
+LEAVE goes by way of `cdname` (`ENCLRK`) first and empties the key, or a reboot
+would sit us back down at the table we left. The client's own list never
+writes it.
+
+`emu/handoff.lua` checks the lot against a staged key file, with the build
+baked to a dead server: seated with no list, polls reach the lobby's server,
+LEAVE lands in the list and empties the key.
