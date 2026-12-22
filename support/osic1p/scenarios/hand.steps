@@ -1,0 +1,39 @@
+; A whole hand at the 8-seat dev table (Dev Room - 7 bots, the first in the
+; list), calling every street, with a picture of each. The player's turn is
+; the "/" of the move menu (Call/Raise, Check/Bet): the seats show the bots'
+; moves, "Fold" among them.
+wait "Enter your name" 120
+sleep 2
+shot @/name.ppm
+type Zed\r
+wait "Choose a table" 30
+sleep 4
+shot @/tables.ppm
+type \r
+wait "Bot" 60
+wait "/" 240
+sleep 2
+shot @/preflop.ppm
+type \r
+wait "Flop" 180
+sleep 1
+shot @/flop.ppm
+wait "/" 180
+sleep 2
+shot @/flop-turn.ppm
+type \r
+wait "Turn" 180
+wait "/" 180
+sleep 2
+shot @/turn.ppm
+type \r
+wait "River" 180
+wait "/" 180
+sleep 2
+shot @/river.ppm
+type \r
+wait "Showdown" 180
+sleep 4
+shot @/showdown.ppm
+dump
+pass

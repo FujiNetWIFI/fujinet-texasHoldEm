@@ -1,0 +1,17 @@
+; Quit from the table list: the card puts CONFIG back as drive A and the ROM
+; starts over, to its D/C/W/M prompt, where D boots CONFIG.
+; Needs a card whose link drops its cached tracks after SET_BOOT_MODE (0xD6):
+; without that, D boots the game again from the stale tracks.
+wait "Enter your name" 120
+sleep 2
+type Zed\r
+wait "Choose a table" 30
+sleep 4
+type Q
+wait "D/C/W/M" 30
+sleep 1
+type D
+wait "HOST SLOTS" 60
+sleep 1
+shot @/config.ppm
+pass

@@ -1,0 +1,5 @@
+; The title and the name prompt
+wait "Enter your name" 120
+dump
+shot @/name.ppm
+pass
