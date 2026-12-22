@@ -100,6 +100,29 @@ LDFLAGS_EXTRA_H89-HDOS = $(H89_LDFLAGS)
 H89_APPMAKE ?= z88dk-appmake
 PRODUCT_UPPER = TEXAS
 
+# Ohio Scientific Challenger 1P (and Superboard II), with the C1P FujiNet card.
+# src/osic1p is guarded by BUILD_OSIC1P the way src/nes is. One source, two
+# programs: OSI_LAYOUT is the screen the program draws for, 24 (the stock 24x24)
+# or 48 (the C1P Series 2's 48x12), and a build makes r2r/osic1p/texas.bin for
+# it. osic1p-dist builds both and packs them with a boot track that picks one
+# from the layout CONFIG saved on the card. The program loads at $1000 and the
+# card's RAM at $2000-$7FFF must be on, so it wants an 8K C1P; -m leaves a map
+# so the size can be read off.
+#   make FUJINET_LIB=<fujinet-lib checkout> PLATFORMS=osic1p OSI_LAYOUT=48 osic1p
+OSI_LAYOUT ?= 24
+CFLAGS_EXTRA_OSIC1P = -DBUILD_OSIC1P -DOSI_LAYOUT=$(OSI_LAYOUT)
+LDFLAGS_EXTRA_OSIC1P = --start-addr 0x1000 -Wl -D,__STACKSIZE__=0x300 \
+  -m $(CURDIR)/build/osic1p-$(OSI_LAYOUT).map
+# ENDPOINT=http://127.0.0.1:8100/ builds for a private server, for the rig in
+# support/osic1p; without it the program plays the live one.
+ifneq ($(ENDPOINT),)
+  CFLAGS_EXTRA_OSIC1P += -DDEFAULT_SERVER_ENDPOINT=$(DSTRING_OPEN)$(ENDPOINT)$(DSTRING_CLOSE)
+endif
+# DEV_TABLES=1 lists the server's dev tables, a table for every count of bots
+ifneq ($(DEV_TABLES),)
+  CFLAGS_EXTRA_OSIC1P += -DDEV_TABLES
+endif
+
 LDFLAGS_EXTRA_APPLE2 = -C src/apple2/apple2-hgr.cfg
 
 # CCP refuses a .COM that reaches past the TPA; the startup zeroes BSS anyway
@@ -272,6 +295,19 @@ STEPS  ?=
 h89-smoke:
 	EXPECT="$(EXPECT)" SHOT="$(SHOT)" \
 	  support/h89/smoke.sh $(H89_OS) $(CURDIR)/r2r/h89-$(H89_OS)/$(PRODUCT).h8d $(STEPS)
+
+# The C1P disk, both layouts and the boot track that picks one:
+# build/osic1p/texas.65d (see support/osic1p/build.sh). osic1p-rig makes it for
+# the private server of support/osic1p/rig.sh, which plays a scenario on it in
+# FujiNet Go OSI's headless runner:
+#   make osic1p-rig && support/osic1p/rig.sh play
+.PHONY: osic1p-dist osic1p-rig
+
+osic1p-dist:
+	FUJINET_LIB=$(FUJINET_LIB) support/osic1p/build.sh
+
+osic1p-rig:
+	FUJINET_LIB=$(FUJINET_LIB) support/osic1p/build.sh rig
 
 # Remove BASIC.SYSTEM (inherited from the ProDOS release disk) so ProDOS boots
 # straight into FCS.SYSTEM (the game loader) instead of dropping to BASIC

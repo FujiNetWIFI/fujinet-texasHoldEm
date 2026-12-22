@@ -18,6 +18,7 @@
 #include "../h89/vars.h"
 #include "../lynx/vars.h"
 #include "../model2/vars.h"
+#include "../osic1p/vars.h"
 
 // Platform specific implementations
 unsigned char readJoystick();

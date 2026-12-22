@@ -76,39 +76,54 @@ void progressAnim(unsigned char y) {
   }
 }
 
+// The pot box's top left corner, for a screen whose middle is taken
+#ifndef POT_X
+#define POT_X (WIDTH/2-4)
+#endif
+#ifndef POT_Y
+#define POT_Y (11+POT_Y_MODIFIER)
+#endif
+
 void drawPot() {
 
   if (redrawGameScreen) {
     /* One wider than 5 Card Stud's: its interior held only three digits. */
-    drawBox(WIDTH/2-4,11+POT_Y_MODIFIER,5,1);
-    drawChip(WIDTH/2-3,12+POT_Y_MODIFIER);
+    drawBox(POT_X,POT_Y,5,1);
+    drawChip(POT_X+1,POT_Y+1);
   }
   itoa(state.pot, tempBuffer, 10);
   /* padded, so a shrinking pot leaves no stale digit */
   for (k=(unsigned char)strlen(tempBuffer); k<4; k++)
     tempBuffer[k]=' ';
   tempBuffer[4]=0;
-  drawText(WIDTH/2-2,12+POT_Y_MODIFIER, tempBuffer);
+  drawText(POT_X+2,POT_Y+1, tempBuffer);
 }
 
 // Texas Hold'em street indicator, drawn on the pot row just left of the pot
 // box - the one spot that is clear of player names/purses on every platform.
 // Labels are padded to a fixed width so each one fully overwrites the previous.
+// STREET_Y (and STREET_X) put the label somewhere of the platform's own
 #if WIDTH >= 40
+#ifndef STREET_X
 #define STREET_X (WIDTH/2-13)
+#endif
 static const char* streetNames[6] = {
   "         ", TXT("PRE-FLOP ", "Pre-flop "), TXT("FLOP     ", "Flop     "),
   TXT("TURN     ", "Turn     "), TXT("RIVER    ", "River    "), TXT("SHOWDOWN ", "Showdown ")
 };
 #else
+#ifndef STREET_X
 #define STREET_X 0
+#endif
 /* 32 columns: an eighth player puts a status field at columns 6-9, so the
    wording is cut to five there and only there. One table holds both forms -
    rows 0-5 spelled out, rows 6-11 cut - to save a second static on the
    tightest build. */
 static const char streetNames[12][10] = {
-  "         ", "PRE-FLOP ", "FLOP     ", "TURN     ", "RIVER    ", "SHOWDOWN ",
-  "     ",     "PRE  ",     "FLOP ",     "TURN ",     "RIVER",     "SHOW "
+  "         ", TXT("PRE-FLOP ", "Pre-flop "), TXT("FLOP     ", "Flop     "),
+  TXT("TURN     ", "Turn     "), TXT("RIVER    ", "River    "), TXT("SHOWDOWN ", "Showdown "),
+  "     ",     TXT("PRE  ", "Pre  "),     TXT("FLOP ", "Flop "),
+  TXT("TURN ", "Turn "),     TXT("RIVER", "River"),     TXT("SHOW ", "Show ")
 };
 #endif
 
@@ -120,6 +135,8 @@ void drawStreetLabel() {
   // the pot now lives below the board. Row 8 is the clear gap between the top
   // seats (cards end row 7) and the board (row 9).
   drawText(WIDTH/2-4, 8, streetNames[state.round]);
+#elif defined(STREET_Y)
+  drawText(STREET_X, STREET_Y, streetNames[state.round]);
 #elif WIDTH >= 40
   drawText(STREET_X, 12+POT_Y_MODIFIER, streetNames[state.round]);
 #else
@@ -171,7 +188,12 @@ void drawNamePurse() {
     if (playerDir[i]<0)
       x+=NAME_RIGHT_X;
 
+#ifdef SEAT_YOU_AS_PLAYER
+    // The player's own seat is a purse row and a name row like every other
+    if (1) {
+#else
     if (i>0 || state.viewing) {
+#endif
       xx=x;
 
       // Reverse print right side players
@@ -206,6 +228,7 @@ void drawNamePurse() {
     y--;
 
     // Override Purse position for YOU player
+#ifndef SEAT_YOU_AS_PLAYER
     if (i==0) {
       #if WIDTH>=40
         x-=2;
@@ -215,6 +238,7 @@ void drawNamePurse() {
         y+=1;
       #endif
     }
+#endif
 
     itoa(state.players[i].purse, tempBuffer, 10);
 
@@ -252,7 +276,7 @@ void drawBets() {
     } 
 
     // Fixed-width field so a shorter move fully overwrites a longer one
-#if WIDTH < 40
+#if WIDTH < 40 && !defined(MOVES_FIT_ALL_SEATS)
     /* No room beside seat 7 on 32 columns, and it only exists at seven. */
     if (i==0 && state.playerCount > 6) continue;
 #endif
@@ -456,7 +480,12 @@ void drawStatusTimeLeft() {
   drawStatusTimer();
   tempBuffer[0]=' ';
   itoa(moveTimeLeft, tempBuffer+1, 10);
+#ifdef drawMoveTimer
+  // Off the move line, which needs all of it
+  drawMoveTimer(tempBuffer);
+#else
   drawStatusTextAt( (unsigned char)(WIDTH-strlen(tempBuffer)-STATUS_TIMER_WIDTH), tempBuffer);
+#endif
   drawBuffer();
 }
 
@@ -518,10 +547,19 @@ void animateChipsToPotOnRoundEnd() {
     y = playerY[i]+playerBetY[i]+1;
     x= playerX[i]+playerBetX[i];
 
+#ifdef BET_CLEAR_W
+    // The chip and up to BET_CLEAR_W-1 digits: the showdown gets no full
+    // redraw, so a bet of 100 or more would leave digits behind
+    if (playerDir[i]<0)
+      x-=BET_CLEAR_W;
+
+    drawText(x, y, &"     "[5-BET_CLEAR_W]);
+#else
     if (playerDir[i]<0)
       x-=3;
 
     drawText(x, y, "   ");
+#endif
 
     soundTakeChip(i);
 
@@ -577,6 +615,15 @@ void drawGameStatus() {
 #define MV_CALL  2      /* call or check */
 #define MV_RAISE 3      /* raise or bet  */
 #define MV_ALLIN 4
+
+// The last column the moves may use, the gap between moves the menu doesn't
+// fold together, and how much of "All-in" shows beside a call and a raise
+#ifndef MOVE_MENU_END
+#define MOVE_MENU_END (WIDTH - 5 - STATUS_TIMER_WIDTH)
+#endif
+#ifndef MOVE_GAP
+#define MOVE_GAP 2
+#endif
 
 static unsigned char moveLen[5];    /* underline width per cursor stop     */
 static unsigned char moveRef[5];    /* validMoves index per cursor stop    */
@@ -650,7 +697,7 @@ void layoutMoveMenu() {
   static unsigned char i, n, gap, fold, allin, start, tot;
   static unsigned char cls[5], vlen[5], amt[5];
 
-  menuEnd = (unsigned char)(WIDTH - 5 - STATUS_TIMER_WIDTH);
+  menuEnd = (unsigned char)(MOVE_MENU_END);
   stopCount = 0;
   raiseStop = 255;
   raiseCount = 0;
@@ -678,6 +725,9 @@ void layoutMoveMenu() {
         numWidth = (unsigned char)(n - amt[i]);
     } else if (cls[i] == MV_ALLIN) {
       if (allin == 255) allin = i;
+#ifdef ALLIN_W
+      if (vlen[i] > ALLIN_W) vlen[i] = ALLIN_W;
+#endif
     }
   }
 
@@ -689,7 +739,7 @@ void layoutMoveMenu() {
       n = emit(state.validMoves[i].name,
                (unsigned char)strlen(state.validMoves[i].name));
       addStop(start, n, i);
-      menuX = (unsigned char)(menuX + 2);
+      menuX = (unsigned char)(menuX + MOVE_GAP);
     }
     return;
   }

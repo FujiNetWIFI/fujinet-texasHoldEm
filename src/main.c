@@ -27,7 +27,11 @@
 #include "screens.h"
 
 // Store default server endpoint in case lobby did not set app key
-char serverEndpoint[50] = "https://th.carr-designs.com/";
+// (a test build points it at a private server: -DDEFAULT_SERVER_ENDPOINT='"http://..."')
+#ifndef DEFAULT_SERVER_ENDPOINT
+#define DEFAULT_SERVER_ENDPOINT "https://th.carr-designs.com/"
+#endif
+char serverEndpoint[50] = DEFAULT_SERVER_ENDPOINT;
 //char serverEndpoint[50] = "http://127.0.0.1:8080/"; // local dev; "N: for apple, but not C64"
 
 // Empty at boot so the table selection screen is always shown; the room list
@@ -148,6 +152,10 @@ void main(void)
     }
 
     // Handle other key presses
+#ifdef POLL_KEYS_FRAMES
+    // A keyboard only the program scans: give a tap time to land
+    pause(POLL_KEYS_FRAMES);
+#endif
     readCommonInput();
 
     switch(inputKey) {
